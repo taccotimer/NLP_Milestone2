@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Book Database Q&amp;A</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='22' y='14' width='56' height='72' rx='6' fill='%237a3b2e'/><rect x='30' y='14' width='6' height='72' fill='%23c9a227'/></svg>">
+<link href="https://fonts.googleapis.com/css2?family=Libre+Baskerville:wght@700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: Georgia, serif; max-width: 960px; margin: 0 auto; padding: 24px 16px; color: #2b2320;
+         background: #f4efe6 radial-gradient(circle at top, #fbf7ef 0%, #ece2d0 100%) fixed; }
+  h1, h2 { font-family: "Libre Baskerville", Georgia, serif; }
+  h1 { margin: 0 0 4px; color: #5c2a20; }
+  h1::before {
+    content: ""; display: inline-block; width: .55em; height: .8em; margin-right: .45em;
+    background: #7a3b2e; border-left: .12em solid #c9a227; border-radius: 2px; vertical-align: -.05em;
+  }
+  h2 { font-size: 1em; margin: 0 0 8px; }
+  .muted { color: #7a6a5c; }
+  .row { display: flex; gap: 8px; margin: 16px 0 8px; }
+  input { font: inherit; padding: 10px; flex: 1; min-width: 0; border: 1px solid #8c6f5a; border-radius: 6px; background: #fffdf8; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid #8c6f5a; background: #fffaf2; border-radius: 6px; cursor: pointer; }
+  button:hover { background: #efe2cc; }
+  button:disabled { cursor: default; opacity: .6; }
+  .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .examples button { font-size: .85em; padding: 4px 10px; border-radius: 999px; }
+  .card { background: #fffaf2; border: 1px solid #dccbb2; border-radius: 8px; padding: 14px; margin-top: 14px; }
+  pre { background: #2b2320; color: #f4e9d8; padding: 12px; border-radius: 6px; overflow-x: auto; margin: 0;
+        font-family: Menlo, Consolas, monospace; font-size: .85em; white-space: pre-wrap; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .92em; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #e6d9c4; vertical-align: top; }
+  th { color: #5c2a20; border-bottom: 2px solid #c9b394; }
+  .error { background: #f6dcd6; border-color: #d9a59a; }
+  .loading::before {
+    content: ""; display: inline-block; width: .8em; height: .8em; margin-right: .4em;
+    border: .14em solid #7a3b2e; border-top-color: transparent; border-radius: 50%;
+    vertical-align: -.1em; animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+  <h1>Book Database Q&amp;A</h1>
+  <p class="muted">Ask a question about 10,000 popular books from Goodreads. The question is turned into SQL and run on a read-only database.</p>
+
+  <form class="row" onsubmit="ask(event)">
+    <input id="question" placeholder="Which author has the most books in the database?">
+    <button id="send">Ask</button>
+  </form>
+  <div class="examples">
+    <button onclick="example(this)">Who wrote The Great Gatsby?</button>
+    <button onclick="example(this)">Which 5 books by Stephen King have the most ratings?</button>
+    <button onclick="example(this)">How many books were published in each year from 2010 to 2017?</button>
+    <button onclick="example(this)">Which books are tagged both fantasy and young-adult and have an average rating above 4.4?</button>
+  </div>
+
+  <div id="result"></div>
+
+<script>
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text === null ? "NULL" : String(text);
+    return div.innerHTML;
+  }
+
+  function example(button) {
+    document.getElementById("question").value = button.textContent;
+    ask();
+  }
+
+  function tableHtml(columns, rows) {
+    if (!rows.length) return '<p class="muted">No rows.</p>';
+    const head = columns.map(c => `<th>${escapeHtml(c)}</th>`).join("");
+    const body = rows.map(row => "<tr>" + row.map(v => `<td>${escapeHtml(v)}</td>`).join("") + "</tr>").join("");
+    const note = rows.length === 100 ? '<p class="muted">Showing the first 100 rows.</p>' : "";
+    return `<div class="table-wrap"><table><tr>${head}</tr>${body}</table></div>${note}`;
+  }
+
+  let currentSql = null;
+
+  async function post(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return response.json();
+  }
+
+  async function ask(event) {
+    if (event) event.preventDefault();
+    const question = document.getElementById("question").value.trim();
+    if (!question) return;
+    const box = document.getElementById("result");
+    const send = document.getElementById("send");
+    send.disabled = true;
+    box.innerHTML = '<p class="muted loading">Writing the query...</p>';
+    try {
+      const data = await post("/generate", { question });
+      if (data.refused) {
+        box.innerHTML = `<div class="card error"><h2>Refused</h2><p>${escapeHtml(data.error)}</p></div>`;
+      } else {
+        currentSql = data.sql;
+        const attempts = data.attempts > 1 ? `<p class="muted">Corrected after ${data.attempts} attempts.</p>` : "";
+        box.innerHTML = `<div class="card"><h2>SQL</h2><pre>${escapeHtml(data.sql)}</pre>${attempts}
+          <p class="muted">Check the query, then run it.</p>
+          <button id="run" onclick="runQuery()">Run query</button></div>
+          <div id="table"></div>`;
+      }
+    } catch (e) {
+      box.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
+    }
+    send.disabled = false;
+  }
+
+  async function runQuery() {
+    const run = document.getElementById("run");
+    const table = document.getElementById("table");
+    run.disabled = true;
+    table.innerHTML = '<p class="muted loading">Searching the shelves...</p>';
+    try {
+      const data = await post("/run", { sql: currentSql });
+      table.innerHTML = data.error
+        ? `<div class="card error"><h2>Not executed</h2><p>${escapeHtml(data.error)}</p></div>`
+        : `<div class="card"><h2>Result</h2>${tableHtml(data.columns, data.rows)}</div>`;
+    } catch (e) {
+      table.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
+    }
+    run.disabled = false;
+  }
+</script>
+</body>
+</html>

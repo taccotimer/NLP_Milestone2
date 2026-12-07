@@ -1,0 +1,14 @@
+[
+  {"question": "Which 3 books tagged poetry have the most ratings?",
+   "sql": "SELECT b.title FROM books b JOIN book_tags bt ON bt.book_id = b.book_id JOIN tags t ON t.tag_id = bt.tag_id WHERE t.name = 'poetry' ORDER BY b.ratings_count DESC LIMIT 3;"},
+  {"question": "What are the 3 most popular books published in 1999?",
+   "sql": "SELECT title FROM books WHERE publication_year = 1999 ORDER BY ratings_count DESC LIMIT 3;"},
+  {"question": "Which 3 books with more than one million ratings were published first?",
+   "sql": "SELECT title, publication_year FROM books WHERE ratings_count > 1000000 AND publication_year IS NOT NULL ORDER BY publication_year LIMIT 3;"},
+  {"question": "How many English books have an average rating above 4.3?",
+   "sql": "SELECT COUNT(*) FROM books WHERE language_code IN ('eng', 'en-US', 'en-GB', 'en-CA', 'en') AND average_rating > 4.3;"},
+  {"question": "Which 3 authors have the most ratings in total across their books?",
+   "sql": "SELECT a.name, SUM(b.ratings_count) AS total_ratings FROM authors a JOIN book_authors ba ON ba.author_id = a.author_id JOIN books b ON b.book_id = ba.book_id GROUP BY a.author_id ORDER BY total_ratings DESC LIMIT 3;"},
+  {"question": "How many users rated at least 100 books?",
+   "sql": "SELECT COUNT(*) FROM (SELECT user_id FROM ratings GROUP BY user_id HAVING COUNT(*) >= 100);"}
+]
