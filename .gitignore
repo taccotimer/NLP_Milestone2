@@ -15,3 +15,6 @@ dist/
 .idea/
 .vscode/
 .DS_Store
+
+# Downloaded source CSVs
+data/source/
