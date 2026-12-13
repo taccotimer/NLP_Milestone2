@@ -97,7 +97,7 @@
    "sql": "SELECT ROUND(MAX(b.average_rating) - MIN(b.average_rating), 2) FROM books b JOIN book_tags bt ON bt.book_id = b.book_id JOIN tags t ON t.tag_id = bt.tag_id WHERE t.name = 'romance'"},
   {"id": 48, "difficulty": "hard", "verified": false, "question": "How many of the books that user 1 rated were written by authors with more than 20 books in the database?",
    "sql": "SELECT COUNT(DISTINCT r.book_id) FROM ratings r JOIN book_authors ba ON ba.book_id = r.book_id WHERE r.user_id = 1 AND ba.author_id IN (SELECT author_id FROM book_authors GROUP BY author_id HAVING COUNT(*) > 20)"},
-  {"id": 49, "difficulty": "hard", "verified": false, "question": "Which tag is used on the most books by Agatha Christie, ignoring to-read?",
+  {"id": 49, "difficulty": "hard", "verified": false, "question": "Which tag is used on the most books by Agatha Christie, ignoring to-read and on ties, prefer the tag used most often?",
    "sql": "SELECT t.name FROM tags t JOIN book_tags bt ON bt.tag_id = t.tag_id JOIN book_authors ba ON ba.book_id = bt.book_id JOIN authors a ON a.author_id = ba.author_id WHERE a.name = 'Agatha Christie' AND t.name != 'to-read' GROUP BY t.tag_id ORDER BY COUNT(*) DESC, SUM(bt.count) DESC LIMIT 1"},
   {"id": 50, "difficulty": "hard", "verified": false, "question": "Which Harry Potter books did more than 100 of the users rate with 5 stars?",
    "sql": "SELECT b.title FROM books b JOIN ratings r ON r.book_id = b.book_id WHERE b.title LIKE '%Harry Potter%' AND r.rating = 5 GROUP BY b.book_id HAVING COUNT(*) > 100"},

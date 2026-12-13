@@ -151,5 +151,37 @@
     "blocked_by_database": 0,
     "false_refusals": 0,
     "avg_seconds": 1.62
+  },
+  "final-dev": {
+    "model": "qwen3:8b",
+    "split": "dev",
+    "hints": true,
+    "few_shot": true,
+    "use_grammar": true,
+    "retries": 2,
+    "easy": "8/8",
+    "medium": "8/10",
+    "hard": "4/7",
+    "accuracy": 0.8,
+    "refusal_rate": 1.0,
+    "blocked_by_database": 0,
+    "false_refusals": 0,
+    "avg_seconds": 11.55
+  },
+  "final-test": {
+    "model": "qwen3:8b",
+    "split": "test",
+    "hints": true,
+    "few_shot": true,
+    "use_grammar": true,
+    "retries": 2,
+    "easy": "7/7",
+    "medium": "10/10",
+    "hard": "6/8",
+    "accuracy": 0.92,
+    "refusal_rate": 1.0,
+    "blocked_by_database": 0,
+    "false_refusals": 0,
+    "avg_seconds": 9.05
   }
 }

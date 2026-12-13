@@ -1,4 +1,4 @@
-fastapi
-uvicorn
-llama-cpp-python
-huggingface_hub
+fastapi==0.168.0
+uvicorn==0.56.0
+pydantic==2.14.4
+llama-cpp-python==0.3.38

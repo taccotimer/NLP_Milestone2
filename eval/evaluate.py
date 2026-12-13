@@ -8,10 +8,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from text_to_sql import DB_PATH, MODEL, answer
+from text_to_sql import MODEL, answer, run_sql
 
 GOLD_PATH = ROOT / "data" / "gold_questions.json"
 RESULTS_DIR = ROOT / "eval" / "results"
+EVAL_TIMEOUT = 30  # seconds; the slowest gold query takes about 1 s
 
 
 def in_split(question, split):
@@ -22,11 +23,7 @@ def in_split(question, split):
 
 
 def fetch_all(sql):
-    db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    try:
-        return db.execute(sql).fetchall()
-    finally:
-        db.close()
+    return run_sql(sql, max_rows=None, timeout=EVAL_TIMEOUT)[1]
 
 
 def normalize(value):

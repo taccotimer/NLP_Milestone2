@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
-from text_to_sql import REFUSAL_MESSAGE, answer, run_sql
+from text_to_sql import REFUSAL_MESSAGE, ROOT, answer, is_read_query, run_sql
 
 app = FastAPI(title="Book database Text-to-SQL")
 
@@ -20,7 +20,7 @@ class Sql(BaseModel):
 
 @app.get("/")
 def home():
-    return FileResponse("static/index.html")
+    return FileResponse(ROOT / "static" / "index.html")
 
 
 @app.get("/health")
@@ -47,7 +47,7 @@ def generate(body: Question):
 
 @app.post("/run")
 def run(body: Sql):
-    if not body.sql.strip().upper().startswith("SELECT"):
+    if not is_read_query(body.sql):
         return {"sql": body.sql, "error": REFUSAL_MESSAGE}
     try:
         columns, rows = run_sql(body.sql)
