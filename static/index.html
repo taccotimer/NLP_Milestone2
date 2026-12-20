@@ -38,6 +38,27 @@
     vertical-align: -.1em; animation: spin 1s linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+  .chart-title::first-letter { text-transform: uppercase; }
+  .warning { margin: 8px 0 0; font-size: .9em; color: #8a4b12; }
+  .facts { margin: 0; padding-left: 1.2em; line-height: 1.6; font-size: 1.05em; }
+  .answer { font-size: 1.1em; line-height: 1.5; margin: 0; }
+  .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .card-head button { font-size: .85em; padding: 4px 10px; }
+  .history { align-items: center; }
+  .history .label { font-size: .85em; color: #7a6a5c; margin-right: 2px; }
+  .history .clear { border-color: transparent; background: none; color: #7a6a5c; text-decoration: underline; }
+  /* Bar chart: one series, bars grow from a shared baseline, value at the tip. */
+  .chart { display: grid; grid-template-columns: minmax(6em, 16em) 1fr; row-gap: 6px; column-gap: 10px; font-size: .9em; }
+  .bar-row { display: contents; }
+  .bar-label { text-align: right; overflow-wrap: anywhere; align-self: center; }
+  .bar-track { display: flex; align-items: center; gap: 6px; border-left: 1px solid #c9b394; min-height: 24px; }
+  .bar { height: 18px; background: #7a3b2e; border-radius: 0 4px 4px 0; }
+  .bar-value { color: #2b2320; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bar-row:hover .bar, .bar-row:focus-within .bar { background: #5c2a20; }
+  .bar-row:hover .bar-label, .bar-row:focus-within .bar-label { font-weight: bold; }
+  .bar-track:focus { outline: 2px solid #c9a227; outline-offset: 2px; }
+  #tooltip { position: fixed; pointer-events: none; background: #2b2320; color: #f4e9d8; padding: 6px 10px;
+             border-radius: 6px; font-size: .85em; max-width: 320px; display: none; z-index: 10; }
 </style>
 </head>
 <body>
@@ -52,16 +73,30 @@
     <button onclick="example(this)">Who wrote The Great Gatsby?</button>
     <button onclick="example(this)">Which 5 books by Stephen King have the most ratings?</button>
     <button onclick="example(this)">How many books were published in each year from 2010 to 2017?</button>
-    <button onclick="example(this)">Which books are tagged both fantasy and young-adult and have an average rating above 4.4?</button>
+    <button onclick="example(this)">Which books are tagged both fantasy and adult and have an average rating above 4 and what are their ratings in descending order?</button>
   </div>
+  <div id="history" class="examples history"></div>
 
   <div id="result"></div>
+  <div id="tooltip" role="tooltip"></div>
 
 <script>
+  const MAX_ROWS = 100;
+  const HISTORY_KEY = "book-qa-history";
+  const HISTORY_SIZE = 8;
+  let currentQuestion = null;
+  let currentSql = null;
+  let currentResult = null;
+
   function escapeHtml(text) {
     const div = document.createElement("div");
     div.textContent = text === null ? "NULL" : String(text);
     return div.innerHTML;
+  }
+
+  function formatValue(value) {
+    if (typeof value !== "number") return value;
+    return Number.isInteger(value) ? value.toLocaleString("en") : value.toLocaleString("en", { maximumFractionDigits: 2 });
   }
 
   function example(button) {
@@ -69,15 +104,140 @@
     ask();
   }
 
+  // ---- Question history (kept in this browser) ----
+
+  function loadHistory() {
+    try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch (e) { return []; }
+  }
+
+  function saveQuestion(question) {
+    const history = [question, ...loadHistory().filter(q => q !== question)].slice(0, HISTORY_SIZE);
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+    renderHistory();
+  }
+
+  function clearHistory() {
+    localStorage.removeItem(HISTORY_KEY);
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const box = document.getElementById("history");
+    const history = loadHistory();
+    box.replaceChildren();
+    if (!history.length) return;
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = "Recent:";
+    box.append(label);
+    for (const question of history) {
+      const button = document.createElement("button");
+      button.textContent = question;
+      button.onclick = () => example(button);
+      box.append(button);
+    }
+    const clear = document.createElement("button");
+    clear.className = "clear";
+    clear.textContent = "Clear";
+    clear.onclick = clearHistory;
+    box.append(clear);
+  }
+
+  // ---- Result table and CSV ----
+
   function tableHtml(columns, rows) {
     if (!rows.length) return '<p class="muted">No rows.</p>';
     const head = columns.map(c => `<th>${escapeHtml(c)}</th>`).join("");
     const body = rows.map(row => "<tr>" + row.map(v => `<td>${escapeHtml(v)}</td>`).join("") + "</tr>").join("");
-    const note = rows.length === 100 ? '<p class="muted">Showing the first 100 rows.</p>' : "";
+    const note = rows.length === MAX_ROWS ? `<p class="muted">Showing the first ${MAX_ROWS} rows.</p>` : "";
     return `<div class="table-wrap"><table><tr>${head}</tr>${body}</table></div>${note}`;
   }
 
-  let currentSql = null;
+  function csvCell(value) {
+    const text = value === null ? "" : String(value);
+    return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  function downloadCsv() {
+    const { columns, rows } = currentResult;
+    const csv = [columns, ...rows].map(row => row.map(csvCell).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    link.download = "book-query-result.csv";
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }
+
+  // ---- Bar chart ----
+
+  // A chart fits when the result has a column of non-negative numbers (not an id or a
+  // year) and another column to label the bars with, and 2 to 30 rows.
+  function chartColumns(columns, rows) {
+    if (columns.length < 2 || rows.length < 2 || rows.length > 30) return null;
+    const isAmount = i => !/(^|_)id$|year/i.test(columns[i]) &&
+      rows.every(row => typeof row[i] === "number" && row[i] >= 0);
+    let value = -1;
+    for (let i = columns.length - 1; i >= 0; i--) if (isAmount(i)) { value = i; break; }
+    if (value < 0) return null;
+    const label = value === 0 ? 1 : 0;
+    if (rows.every(row => row[value] === 0)) return null;
+    return { label, value };
+  }
+
+  function chartHtml(columns, rows, chart) {
+    const max = Math.max(...rows.map(row => row[chart.value]));
+    const bars = rows.map((row, i) => {
+      const width = (row[chart.value] / max) * 85;
+      const name = escapeHtml(row[chart.label]);
+      const amount = escapeHtml(formatValue(row[chart.value]));
+      return `<div class="bar-row" data-row="${i}">
+        <span class="bar-label">${name}</span>
+        <span class="bar-track" tabindex="0" aria-label="${name}: ${amount}">
+          <span class="bar" style="width: ${width}%"></span><span class="bar-value">${amount}</span>
+        </span></div>`;
+    }).join("");
+    const nice = name => name.replace(/_/g, " ");
+    const title = escapeHtml(nice(columns[chart.value]) + " by " + nice(columns[chart.label]));
+    return `<div class="card"><h2 class="chart-title">${title}</h2><div class="chart" id="chart">${bars}</div></div>`;
+  }
+
+  function attachTooltip(columns, rows, chart) {
+    const tooltip = document.getElementById("tooltip");
+    const text = row => `${row[chart.label]}\n${columns[chart.value].replace(/_/g, " ")}: ${formatValue(row[chart.value])}`;
+    const show = (row, x, y) => {
+      tooltip.textContent = text(row);
+      tooltip.style.whiteSpace = "pre-line";
+      tooltip.style.display = "block";
+      const box = tooltip.getBoundingClientRect();
+      tooltip.style.left = Math.min(x + 12, window.innerWidth - box.width - 8) + "px";
+      tooltip.style.top = Math.max(y - box.height - 12, 8) + "px";
+    };
+    const hide = () => { tooltip.style.display = "none"; };
+    for (const element of document.querySelectorAll("#chart .bar-row > *")) {
+      const row = rows[element.parentElement.dataset.row];
+      element.addEventListener("mousemove", e => show(row, e.clientX, e.clientY));
+      element.addEventListener("mouseleave", hide);
+      element.addEventListener("focus", () => {
+        const r = element.getBoundingClientRect();
+        show(row, r.left + 40, r.top);
+      });
+      element.addEventListener("blur", hide);
+    }
+  }
+
+  // ---- Key facts (worked out by the server, not by the model) ----
+
+  function factsHtml(facts) {
+    const items = facts.map(fact => {
+      const match = fact.match(/^(Trend|Overall|Peak|Highest|Lowest|Biggest rise|Biggest drop|Total): (.*)$/);
+      return match
+        ? `<li><b>${escapeHtml(match[1])}:</b> ${escapeHtml(match[2])}</li>`
+        : `<li>${escapeHtml(fact)}</li>`;
+    }).join("");
+    return `<ul class="facts">${items}</ul>`;
+  }
+
+  // ---- Asking and running ----
 
   async function post(url, body) {
     const response = await fetch(url, {
@@ -92,6 +252,7 @@
     if (event) event.preventDefault();
     const question = document.getElementById("question").value.trim();
     if (!question) return;
+    saveQuestion(question);
     const box = document.getElementById("result");
     const send = document.getElementById("send");
     send.disabled = true;
@@ -101,12 +262,13 @@
       if (data.refused) {
         box.innerHTML = `<div class="card error"><h2>Refused</h2><p>${escapeHtml(data.error)}</p></div>`;
       } else {
+        currentQuestion = question;
         currentSql = data.sql;
         const attempts = data.attempts > 1 ? `<p class="muted">Corrected after ${data.attempts} attempts.</p>` : "";
         box.innerHTML = `<div class="card"><h2>SQL</h2><pre>${escapeHtml(data.sql)}</pre>${attempts}
           <p class="muted">Check the query, then run it.</p>
           <button id="run" onclick="runQuery()">Run query</button></div>
-          <div id="table"></div>`;
+          <div id="output"></div>`;
       }
     } catch (e) {
       box.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
@@ -116,19 +278,56 @@
 
   async function runQuery() {
     const run = document.getElementById("run");
-    const table = document.getElementById("table");
+    const output = document.getElementById("output");
     run.disabled = true;
-    table.innerHTML = '<p class="muted loading">Searching the shelves...</p>';
+    output.innerHTML = '<p class="muted loading">Searching the shelves...</p>';
     try {
       const data = await post("/run", { sql: currentSql });
-      table.innerHTML = data.error
-        ? `<div class="card error"><h2>Not executed</h2><p>${escapeHtml(data.error)}</p></div>`
-        : `<div class="card"><h2>Result</h2>${tableHtml(data.columns, data.rows)}</div>`;
+      if (data.error) {
+        output.innerHTML = `<div class="card error"><h2>Not executed</h2><p>${escapeHtml(data.error)}</p></div>`;
+      } else {
+        currentResult = data;
+        const chart = chartColumns(data.columns, data.rows);
+        const csvButton = data.rows.length ? '<button onclick="downloadCsv()">Download CSV</button>' : "";
+        const facts = data.facts || [];
+        const answerCard = facts.length
+          ? `<div class="card"><h2>Key facts</h2>${factsHtml(facts)}</div>`
+          : `<div class="card"><h2>Answer</h2>
+              <p class="answer muted loading" id="answer">Writing the answer...</p></div>`;
+        output.innerHTML = `${answerCard}
+          ${chart ? chartHtml(data.columns, data.rows, chart) : ""}
+          <div class="card"><div class="card-head"><h2>Result</h2>${csvButton}</div>
+            ${tableHtml(data.columns, data.rows)}</div>`;
+        if (chart) attachTooltip(data.columns, data.rows, chart);
+        if (!facts.length) writeAnswer(currentQuestion, currentSql);
+      }
     } catch (e) {
-      table.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
+      output.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
     }
     run.disabled = false;
   }
+
+  async function writeAnswer(question, sql) {
+    let text, checked = true;
+    try {
+      const data = await post("/answer", { question, sql });
+      text = data.answer || data.error || "The answer could not be written.";
+      checked = data.checked !== false;
+    } catch (e) {
+      text = "The answer could not be written.";
+    }
+    const box = document.getElementById("answer");
+    if (box && sql === currentSql) {
+      box.textContent = text;
+      box.className = "answer";
+      if (!checked) {
+        box.insertAdjacentHTML("afterend",
+          '<p class="muted warning">Some numbers in this sentence are not in the result. Check them in the table.</p>');
+      }
+    }
+  }
+
+  renderHistory();
 </script>
 </body>
 </html>

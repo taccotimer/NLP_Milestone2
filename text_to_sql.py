@@ -35,6 +35,22 @@ REFUSAL_RULE = """The database is read-only. If the question asks to change the 
 
 RETRY_PROMPT = "{problem} Write a corrected query." + NO_THINK
 
+# Used for results without a column of amounts (a single value, a list of names, ...). Results
+# with amounts get key facts worked out in Python instead (result_facts): small models describe
+# trends and comparisons wrongly even when they are given the correct facts.
+ANSWER_PROMPT = """Answer the question in one or two short sentences, using only the result below.
+Do not mention SQL, queries, tables or columns. If the result is empty, say that nothing was found.
+Do not describe trends or compare values, and do not calculate new numbers.
+If there are many rows, do not list them all: name the first few and say how many there are.
+
+Question: {question}
+Result{count}:
+{table}""" + NO_THINK
+NUMBER_RETRY = "{problems} Write it again using only numbers from the result." + NO_THINK
+ANSWER_ROWS = 20  # rows of the result shown to the model when it writes the sentence
+AMOUNT_EXCLUDED = re.compile(r"(^|_)id$|year", re.IGNORECASE)  # numbers that are not amounts
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
 REFUSAL_MESSAGE = "This service only reads the book database and never changes it."
 TIMEOUT_MESSAGE = f"The query took longer than {QUERY_TIMEOUT} seconds and was stopped."
 CUT_OFF_MESSAGE = "The model's answer was cut off before the query was complete."
@@ -144,6 +160,155 @@ def find_problem(rows):
         return ("The result contains NULL values. Exclude rows with missing values if they "
                 "do not answer the question. If the query is correct, repeat it unchanged.")
     return None
+
+
+def format_number(value):
+    return f"{value:,.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else f"{value:,}"
+
+
+def amount_column(columns, rows):
+    """Index of the last column of non-negative numbers that is not an id or a year, or None.
+    The web page uses the same rule to decide which column to draw as bars."""
+    for i in reversed(range(len(columns))):
+        if not AMOUNT_EXCLUDED.search(columns[i]) and all(
+                isinstance(row[i], (int, float)) and row[i] >= 0 for row in rows):
+            return i
+    return None
+
+
+def describe_trend(labels, values):
+    """E.g. 'rises from 2010 to 2012, then falls from 2012 to 2017'."""
+    runs = []
+    for i in range(1, len(values)):
+        change = values[i] - values[i - 1]
+        direction = "rises" if change > 0 else "falls" if change < 0 else "stays the same"
+        if runs and runs[-1][0] == direction:
+            runs[-1][2] = labels[i]
+        else:
+            runs.append([direction, labels[i - 1], labels[i]])
+    if len(runs) > 4:
+        return "goes up and down with no steady trend"
+    return ", then ".join(f"{direction} from {start} to {end}" for direction, start, end in runs)
+
+
+def result_facts(columns, rows):
+    """Facts about a result that small models often get wrong when they work them out
+    themselves. For rows in time order: trend, overall change, peak, low and the biggest
+    rise and drop. For other rows: highest, lowest, the lead of the first over the second,
+    and its share of the total."""
+    if len(rows) < 2 or len(columns) < 2:
+        return []
+    amount = amount_column(columns, rows)
+    if amount is None:
+        return []
+    label = 1 if amount == 0 else 0
+    values, labels = [row[amount] for row in rows], [row[label] for row in rows]
+    whole = all(isinstance(v, int) for v in values)
+    total = sum(values)
+    facts = [f"Based on the first {len(rows)} rows only"] if len(rows) == MAX_ROWS else []
+
+    def rows_with(value):
+        return ", ".join(str(l) for l, v in zip(labels, values) if v == value)
+
+    in_time_order = all(isinstance(l, (int, float)) for l in labels) and all(
+        a < b for a, b in zip(labels, labels[1:]))
+    if in_time_order:
+        first, last = values[0], values[-1]
+        change = f" ({(last - first) / first:+.0%})" if first else ""
+        facts.append(f"Trend: {describe_trend(labels, values)}")
+        facts.append(f"Overall: from {format_number(first)} in {labels[0]} "
+                     f"to {format_number(last)} in {labels[-1]}{change}")
+        facts.append(f"Peak: {format_number(max(values))} in {rows_with(max(values))}")
+        facts.append(f"Lowest: {format_number(min(values))} in {rows_with(min(values))}")
+        steps = [(values[i] - values[i - 1], labels[i - 1], labels[i]) for i in range(1, len(values))]
+        rise, drop = max(steps), min(steps)
+        if rise[0] > 0:
+            facts.append(f"Biggest rise: +{format_number(rise[0])} from {rise[1]} to {rise[2]}")
+        if drop[0] < 0:
+            facts.append(f"Biggest drop: {format_number(drop[0])} from {drop[1]} to {drop[2]}")
+    else:
+        facts.append(f"Highest: {rows_with(max(values))} ({format_number(max(values))})")
+        facts.append(f"Lowest: {rows_with(min(values))} ({format_number(min(values))})")
+        ranked = sorted(zip(values, labels), key=lambda pair: pair[0], reverse=True)
+        (top, top_label), (second, second_label) = ranked[0], ranked[1]
+        if top > second:
+            facts.append(f"{top_label} is ahead of {second_label} by {format_number(top - second)}")
+        if whole and total > 0:
+            facts.append(f"{top_label} has {top / total:.0%} of the total of these {len(rows)} rows")
+    if whole:
+        facts.append(f"Total: {format_number(total)}")
+    return facts
+
+
+def answer_prompt(question, columns, rows):
+    shown = rows[:ANSWER_ROWS]
+    lines = [" | ".join(columns)]
+    lines += [" | ".join("NULL" if value is None else str(value) for value in row) for row in shown]
+    total = f"at least {len(rows)}" if len(rows) == MAX_ROWS else str(len(rows))
+    # No count for a single row: "(1 rows)" above a count of 5 made qwen3:8b answer "1 book".
+    if len(rows) == 1:
+        count = ""
+    elif len(shown) == len(rows):
+        count = f" ({total} rows)"
+    else:
+        count = f" (first {len(shown)} of {total} rows)"
+    return ANSWER_PROMPT.format(question=question, count=count, table="\n".join(lines))
+
+
+def numbers_in(text):
+    return {float(match.replace(",", "")) for match in NUMBER.findall(text) if match.strip(",")}
+
+
+def rounded(value):
+    return {round(value), round(value, 1), round(value, 2)}
+
+
+def unknown_numbers(sentence, sources, rows):
+    """Numbers in the sentence that appear neither in the sources (e.g. the question) nor in
+    the result. Rounded values are accepted, and the number of rows if there are several."""
+    found = numbers_in(" ".join(sources)) | ({len(rows)} if len(rows) > 1 else set())
+    for row in rows:
+        for value in row:
+            found |= {float(value)} if isinstance(value, (int, float)) else numbers_in(str(value))
+    allowed = set().union(*(rounded(value) for value in found))
+    return sorted(n for n in numbers_in(sentence) if round(n, 2) not in allowed)
+
+
+def single_number(rows):
+    """The value of a result that is one number (a count, an average, ...), else None."""
+    if len(rows) == 1 and len(rows[0]) == 1 and isinstance(rows[0][0], (int, float)):
+        return rows[0][0]
+    return None
+
+
+def sentence_problems(sentence, question, rows):
+    problems = []
+    unknown = unknown_numbers(sentence, [question], rows)
+    if unknown:
+        numbers = ", ".join(format_number(n) for n in unknown)
+        problems.append(f"Your answer contains numbers that are not in the result: {numbers}.")
+    value = single_number(rows)
+    if value is not None and not rounded(value) & numbers_in(sentence):
+        problems.append(f"The result is {format_number(value)}, but your answer does not say so.")
+    return problems
+
+
+def answer_in_words(question, columns, rows):
+    """Put a query result into one or two sentences. Returns the sentence and whether it passed
+    the checks: every number in it is in the question or the result, and a result that is a
+    single number appears in it."""
+    messages = [{"role": "user", "content": answer_prompt(question, columns, rows)}]
+    text, _ = ask_model(messages, use_grammar=False)
+    problems = sentence_problems(text, question, rows)
+    if problems:
+        messages += [{"role": "assistant", "content": text},
+                     {"role": "user", "content": NUMBER_RETRY.format(problems=" ".join(problems))}]
+        text, _ = ask_model(messages, use_grammar=False)
+        problems = sentence_problems(text, question, rows)
+    value = single_number(rows)
+    if problems and value is not None:
+        return f"The answer is {format_number(value)}.", True
+    return text, not problems
 
 
 def answer(question, hints=True, few_shot=True, use_grammar=True, retries=2):
