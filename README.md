@@ -38,7 +38,9 @@ curl -X POST localhost:8000/query -H "Content-Type: application/json" \
 
 Returns the generated SQL, the result, and either key facts (`"facts"`) or
 an answer in a sentence (`"answer"`, with `"answer_checked"`), see below.
-Requests to change the database are refused.
+Requests to change the database are refused. The model also refuses some
+questions the data cannot answer (e.g. "What is the price of The Hobbit?"), so
+the refusal message names both reasons.
 
 The web page shows the generated SQL in an editable box and runs it only after
 a click on "Run query", so you can inspect or adjust the query before seeing
@@ -76,8 +78,10 @@ model call:
 - the total, for whole numbers.
 
 Other results (a single value, a list of titles or names) get a sentence from
-the model. Every number in it must appear in the question or the result
-(rounded values are fine), and a result that is a single number (a count, an
+the model. If you edited the SQL, no sentence is written: the edited query may
+no longer answer the question (key facts are still shown, as they only
+describe the data). Every number in a sentence must appear in the question or
+the result (rounded values are fine), and a result that is a single number (a count, an
 average) must appear in the sentence. If a check fails, the model gets one
 retry. If the sentence still fails, a single number is shown as a plain
 sentence ("The answer is 5."); otherwise the page warns that some numbers are

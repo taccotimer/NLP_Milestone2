@@ -173,6 +173,27 @@ class ResultFactsTest(unittest.TestCase):
         self.assertEqual(result_facts(["title", "n"], rows)[0], f"Based on the first {MAX_ROWS} rows only")
 
 
+class ResultFactsEdgeCaseTest(unittest.TestCase):
+    def test_many_ties_are_shortened(self):
+        rows = [(year, 1) for year in range(1, 9)] + [(9, 5)]
+        facts = result_facts(["year", "n"], rows)
+        self.assertIn("Lowest: 1 in 1, 2, 3 and 5 more", facts)
+
+    def test_same_value_everywhere(self):
+        rows = [("A", 5), ("B", 5), ("C", 5)]
+        self.assertEqual(result_facts(["title", "n"], rows), ["Same value in every row: 5", "Total: 15"])
+
+    def test_null_label(self):
+        rows = [("eng", 10), (None, 3), ("fre", 1)]
+        self.assertIn("Lowest: fre (1)", result_facts(["language_code", "n"], rows))
+        self.assertIn("Highest: NULL (9)", result_facts(["language_code", "n"], [(None, 9), ("eng", 2)]))
+
+    def test_exactly_max_rows_not_truncated(self):
+        rows = [(f"book {i}", i) for i in range(MAX_ROWS)]
+        self.assertNotIn(f"Based on the first {MAX_ROWS} rows only", result_facts(["t", "n"], rows, truncated=False))
+        self.assertIn(f"Based on the first {MAX_ROWS} rows only", result_facts(["t", "n"], rows, truncated=True))
+
+
 class UnknownNumbersTest(unittest.TestCase):
     ROWS = [(2010, 473), (2012, 568), (2017, 11)]
 
@@ -262,6 +283,12 @@ class IsReadQueryTest(unittest.TestCase):
         self.assertFalse(is_read_query("SELECT 1; DROP TABLE books"))
         self.assertFalse(is_read_query("SELECTION"))
 
+    def test_replace(self):
+        # REPLACE() is a string function; only REPLACE INTO writes
+        self.assertTrue(is_read_query("SELECT REPLACE(title, ' (', ' - ') FROM books"))
+        self.assertFalse(is_read_query("REPLACE INTO books VALUES (1)"))
+        self.assertFalse(is_read_query("WITH x AS (SELECT 1) REPLACE INTO books SELECT * FROM x"))
+
 
 class GrammarTest(unittest.TestCase):
     def test_grammar_validates(self):
@@ -283,7 +310,7 @@ class AnswerTest(unittest.TestCase):
             result = answer("Delete all books")
         self.assertTrue(result["refused"])
         self.assertIsNone(result["sql"])
-        self.assertEqual(result["error"], REFUSAL_MESSAGE)
+        self.assertEqual(result["error"], text_to_sql.MODEL_REFUSAL_MESSAGE)
 
     def test_retry_after_cutoff(self):
         side_effect = [
@@ -378,6 +405,26 @@ class ApiTest(unittest.TestCase):
 
         refused = self.client.post("/answer", json={"question": "Delete", "sql": "WITH x AS (SELECT 1) DELETE FROM books"})
         self.assertEqual(refused.json()["error"], REFUSAL_MESSAGE)
+
+    def test_answer_rejects_blank_question_and_sql(self):
+        # QuestionAndSql inherits both validators; they must not hide each other
+        self.assertEqual(self.client.post("/answer", json={"question": " ", "sql": "SELECT 1"}).status_code, 422)
+        self.assertEqual(self.client.post("/answer", json={"question": "q", "sql": "   "}).status_code, 422)
+
+    def test_run_blob_and_infinity(self):
+        # bytes and inf cannot be encoded as JSON and used to crash /run with HTTP 500
+        blob = self.client.post("/run", json={"sql": "SELECT randomblob(2) AS b, CAST('abc' AS BLOB) AS t"})
+        self.assertEqual(blob.status_code, 200)
+        self.assertRegex(blob.json()["rows"][0][0], r"^x'[0-9a-f]{4}'$")
+        self.assertEqual(blob.json()["rows"][0][1], "abc")
+        inf = self.client.post("/run", json={"sql": "SELECT 1e999 AS x, -1e999 AS y"})
+        self.assertEqual(inf.status_code, 200)
+        self.assertEqual(inf.json()["rows"], [["Infinity", "-Infinity"]])
+
+    def test_run_exactly_max_rows_has_no_truncation_fact(self):
+        sql = f"SELECT title, ratings_count FROM books ORDER BY ratings_count DESC LIMIT {MAX_ROWS}"
+        facts = self.client.post("/run", json={"sql": sql}).json()["facts"]
+        self.assertFalse(any(f.startswith("Based on") for f in facts))
 
     def test_generate_rejects_blank_question(self):
         response = self.client.post("/generate", json={"question": "   "})

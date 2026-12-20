@@ -52,6 +52,11 @@ AMOUNT_EXCLUDED = re.compile(r"(^|_)id$|year", re.IGNORECASE)  # numbers that ar
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
 REFUSAL_MESSAGE = "This service only reads the book database and never changes it."
+# The model answers REFUSE both for requests to change the database and for questions it
+# cannot answer from the data (e.g. "What is the price of The Hobbit?"), so say both.
+MODEL_REFUSAL_MESSAGE = ("The question was refused: it asks to change the database, or it cannot "
+                         "be answered from the book data (titles, authors, years, languages, "
+                         "ratings and tags).")
 TIMEOUT_MESSAGE = f"The query took longer than {QUERY_TIMEOUT} seconds and was stopped."
 CUT_OFF_MESSAGE = "The model's answer was cut off before the query was complete."
 
@@ -127,8 +132,9 @@ SQL_NOISE = re.compile(
     r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|--[^\n]*|/\*.*?\*/",
     re.DOTALL,
 )
+# REPLACE only counts as a write in "REPLACE INTO": REPLACE(text, old, new) is a string function.
 WRITE_KEYWORDS = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX)\b",
+    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX)\b|\bREPLACE\s+INTO\b",
     re.IGNORECASE,
 )
 
@@ -220,11 +226,12 @@ def describe_trend(labels, values):
     return ", then ".join(f"{direction} from {start} to {end}" for direction, start, end in runs)
 
 
-def result_facts(columns, rows):
+def result_facts(columns, rows, truncated=None):
     """Facts about a result that small models often get wrong when they work them out
     themselves. For rows in time order: trend, overall change, peak, low and the biggest
     rise and drop. For other rows: highest, lowest, the lead of the first over the second,
-    and its share of the total."""
+    and its share of the total. truncated says whether the result had more rows than these;
+    if it is not known, a full MAX_ROWS rows are taken to mean that it had."""
     if len(rows) < 2 or len(columns) < 2:
         return []
     amount = amount_column(columns, rows)
@@ -234,10 +241,20 @@ def result_facts(columns, rows):
     values, labels = [row[amount] for row in rows], [row[label] for row in rows]
     whole = all(isinstance(v, int) for v in values)
     total = sum(values)
-    facts = [f"Based on the first {len(rows)} rows only"] if len(rows) == MAX_ROWS else []
+    if truncated is None:
+        truncated = len(rows) == MAX_ROWS
+    facts = [f"Based on the first {len(rows)} rows only"] if truncated else []
 
-    def rows_with(value):
-        return ", ".join(str(l) for l, v in zip(labels, values) if v == value)
+    def rows_with(value, limit=3):
+        names = ["NULL" if l is None else str(l) for l, v in zip(labels, values) if v == value]
+        more = f" and {len(names) - limit} more" if len(names) > limit else ""
+        return ", ".join(names[:limit]) + more
+
+    if max(values) == min(values):
+        facts.append(f"Same value in every row: {format_number(values[0])}")
+        if whole:
+            facts.append(f"Total: {format_number(total)}")
+        return facts
 
     in_time_order = all(isinstance(l, (int, float)) for l in labels) and all(
         a < b for a, b in zip(labels, labels[1:]))
@@ -355,7 +372,7 @@ def answer(question, hints=True, few_shot=True, use_grammar=True, retries=2, ref
     for attempt in range(retries + 1):
         sql, complete = ask_model(messages, use_grammar)
         if sql == "REFUSE":
-            return {"sql": None, "refused": True, "error": REFUSAL_MESSAGE, "attempts": attempt + 1}
+            return {"sql": None, "refused": True, "error": MODEL_REFUSAL_MESSAGE, "attempts": attempt + 1}
 
         result = {"sql": sql, "refused": False, "attempts": attempt + 1}
         if not complete:

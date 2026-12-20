@@ -1,3 +1,4 @@
+import math
 import sqlite3
 
 import uvicorn
@@ -16,7 +17,7 @@ class Question(BaseModel):
 
     @field_validator("question")
     @classmethod
-    def not_blank(cls, value: str) -> str:
+    def question_not_blank(cls, value: str) -> str:
         value = value.strip()
         if not value:
             raise ValueError("Question must not be empty.")
@@ -28,7 +29,7 @@ class Sql(BaseModel):
 
     @field_validator("sql")
     @classmethod
-    def not_blank(cls, value: str) -> str:
+    def sql_not_blank(cls, value: str) -> str:
         value = value.strip()
         if not value:
             raise ValueError("SQL must not be empty.")
@@ -36,7 +37,23 @@ class Sql(BaseModel):
 
 
 class QuestionAndSql(Question, Sql):
-    pass
+    pass  # the validators of both parents apply, so their names must differ
+
+
+def json_safe(value):
+    """Values JSON cannot carry: blobs become text (or hex), infinity becomes a string."""
+    if isinstance(value, bytes):
+        try:
+            return value.decode("utf-8")
+        except UnicodeDecodeError:
+            return f"x'{value.hex()}'"
+    if isinstance(value, float) and math.isinf(value):
+        return "Infinity" if value > 0 else "-Infinity"
+    return value
+
+
+def json_safe_rows(rows):
+    return [[json_safe(value) for value in row] for row in rows]
 
 
 def _call_llm_or_http_error(fn, *args, **kwargs):
@@ -67,6 +84,7 @@ def query(body: Question):
             result["answer"], result["answer_checked"] = _call_llm_or_http_error(
                 answer_in_words, body.question, result["columns"], result["rows"]
             )
+        result["rows"] = json_safe_rows(result["rows"])
     return {"question": body.question, **result}
 
 
@@ -95,9 +113,9 @@ def run(body: Sql):
     return {
         "sql": body.sql,
         "columns": columns,
-        "rows": rows,
+        "rows": json_safe_rows(rows),
         "truncated": truncated,
-        "facts": result_facts(columns, rows),
+        "facts": result_facts(columns, rows, truncated),
     }
 
 
