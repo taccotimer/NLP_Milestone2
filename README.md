@@ -36,17 +36,55 @@ curl -X POST localhost:8000/query -H "Content-Type: application/json" \
   -d '{"question": "Who wrote The Great Gatsby?"}'
 ```
 
-Returns the generated SQL and the result. Requests to change the database are
-refused.
+Returns the generated SQL, the result, and either key facts (`"facts"`) or
+an answer in a sentence (`"answer"`, with `"answer_checked"`), see below.
+Requests to change the database are refused.
 
 The web page shows the generated SQL in an editable box and runs it only after
 a click on "Run query", so you can inspect or adjust the query before seeing
-its result. It uses two smaller endpoints: `POST /generate` validates the SQL
-only with `EXPLAIN QUERY PLAN` (catching syntax errors and unknown tables or
-columns without running the query against the data), and `POST /run` runs a
-read-only `SELECT` (or `WITH ... SELECT`) query. `POST /query` and the
-evaluation run the full self-correction loop, including checks for empty or
-NULL results.
+its result. The result comes with:
+
+- **key facts or an answer in a sentence** (see below);
+- **a bar chart** when the result has a column of amounts (not an id or a
+  year) and a column to name the bars, in 2 to 30 rows, e.g. books per year or
+  the authors with the most books. Hover over a bar to see its value;
+- **a CSV download** of the result;
+- **the last 8 questions**, kept in the browser, to ask them again with one
+  click.
+
+The page uses smaller endpoints: `POST /generate` validates the SQL only with
+`EXPLAIN QUERY PLAN` (catching syntax errors and unknown tables or columns
+without running the query against the data), `POST /run` runs a read-only
+`SELECT` (or `WITH ... SELECT`) query and returns the key facts, and
+`POST /answer` (question and SQL) puts the result of the query into a sentence.
+`POST /query` and the evaluation run the full self-correction loop, including
+checks for empty or NULL results.
+
+**Key facts instead of model sentences for numbers.** Asked to describe a
+result, the model often gets the pattern wrong, e.g. "the number of books
+decreased each year from 2010 to 2017" when it rose until 2012. Even with the
+correct facts in the prompt, `qwen2.5:3b` invented a "trend" for a ranking of
+authors and calculated new numbers. So when the result has a column of
+amounts, the facts are worked out in Python and shown as they are, without a
+model call:
+
+- rows in time order (years, decades): the trend ("rises from 2010 to 2012,
+  then falls from 2012 to 2017"), the overall change in percent, the peak, the
+  lowest value, and the biggest rise and drop;
+- other rows (rankings, groups): the highest and lowest row, how far the first
+  is ahead of the second, and its share of the total;
+- the total, for whole numbers.
+
+Other results (a single value, a list of titles or names) get a sentence from
+the model. Every number in it must appear in the question or the result
+(rounded values are fine), and a result that is a single number (a count, an
+average) must appear in the sentence. If a check fails, the model gets one
+retry. If the sentence still fails, a single number is shown as a plain
+sentence ("The answer is 5."); otherwise the page warns that some numbers are
+not in the result (`"checked": false`). The prompt gives the number of rows
+only when there are several: `Result (1 rows):` above a count of 5 made
+`qwen3:8b` answer "There is 1 book". The check catches made-up numbers, not wrong words, so
+the table stays the reference.
 
 Every query is stopped after 5 seconds, and at most 100 rows are returned.
 Requests are handled one at a time by the model, so parallel requests wait
