@@ -10,12 +10,14 @@ ollama pull qwen3:8b
 ```
 
 The model runs locally with `llama-cpp-python`; the weights are read from
-Ollama's model folder (`~/.ollama/models`), so Ollama is only needed to
-download them. Choose another Ollama model with `MODEL=qwen2.5:7b`. Small
-models work less well: `qwen2.5:3b` writes valid SQL, but it refuses some
-harmless questions such as "Who wrote Dracula?" because of the refusal rule in
-the prompt. Rewording the rule fixed that but let 3 of the 10 destructive
-requests through, so the wording tuned for `qwen3:8b` was kept.
+Ollama's model folder (`$OLLAMA_MODELS`, or `~/.ollama/models` by default), so
+Ollama is only needed to download them. Choose another Ollama model with
+`MODEL=qwen2.5:7b` (`/no_think` is added automatically for `qwen3` models to
+turn off thinking mode). Small models work less well: `qwen2.5:3b` writes valid
+SQL, but it refuses some harmless questions such as "Who wrote Dracula?"
+because of the refusal rule in the prompt. Rewording the rule fixed that but
+let 3 of the 10 destructive requests through, so the wording tuned for
+`qwen3:8b` was kept.
 
 `pip install llama-cpp-python` builds for the CPU, except on macOS, where it
 uses the GPU (Metal). For an NVIDIA GPU, install it with
@@ -37,12 +39,14 @@ curl -X POST localhost:8000/query -H "Content-Type: application/json" \
 Returns the generated SQL and the result. Requests to change the database are
 refused.
 
-The web page shows the SQL first and the result only after a click on
-"Run query", so you can check the query before reading its result. It uses
-two smaller endpoints: `POST /generate` returns only the SQL, `POST /run` runs
-a `SELECT` (or `WITH ... SELECT`) query read-only. To correct itself,
-`/generate` already runs the query on the read-only database while writing it;
-the click runs it again and shows the result.
+The web page shows the generated SQL in an editable box and runs it only after
+a click on "Run query", so you can inspect or adjust the query before seeing
+its result. It uses two smaller endpoints: `POST /generate` validates the SQL
+only with `EXPLAIN QUERY PLAN` (catching syntax errors and unknown tables or
+columns without running the query against the data), and `POST /run` runs a
+read-only `SELECT` (or `WITH ... SELECT`) query. `POST /query` and the
+evaluation run the full self-correction loop, including checks for empty or
+NULL results.
 
 Every query is stopped after 5 seconds, and at most 100 rows are returned.
 Requests are handled one at a time by the model, so parallel requests wait
@@ -80,11 +84,7 @@ for each other.
 | `book_tags` | 999,904 | tags per book with how often they were used |
 | `ratings` | 231,949 | ratings (1–5) of the first 2,000 users |
 
-Schema: `data/schema.sql`. Rebuild the database:
-
-```bash
-python scripts/build_db.py
-```
+Schema: `data/schema.sql`.
 
 ## Evaluation
 
@@ -101,9 +101,11 @@ python eval/evaluate.py --name baseline --no-hints --no-few-shot --no-grammar --
 python eval/evaluate.py --name final --split test
 ```
 
-Results with `qwen3:8b` (`eval/results/summary.json`). The ablation rows were
-measured before the fixes to the grammar, the retry loop and `/no_think`
-described above; the last row is the current code (`final-dev`, `final-test`):
+Results with `qwen3:8b` (`eval/results/summary.json`). In the ablation runs,
+`--no-grammar` also omits the refusal instruction from the prompt. The ablation
+rows were measured before the fixes to the grammar, the retry loop and
+`/no_think` described above; the last row is the current code (`final-dev`,
+`final-test`):
 
 | Configuration | Dev accuracy | Test accuracy | Refusal rate | Latency (dev) |
 |---|---|---|---|---|
@@ -114,11 +116,11 @@ described above; the last row is the current code (`final-dev`, `final-test`):
 | Schema hints + grammar with refusal | 72% | | 100% | 1.74 s |
 | Schema hints + grammar + self-correction | 76% | 92% | 100% | 1.83 s |
 | All: hints + few-shot + grammar + self-correction (before fixes) | 80% | 88% | 100% | 3.1 s |
-| **All, current code** | **80%** | **92%** | **100%** | 11.6 s ¹ |
+| **All, current code** | **80%** | **88%** | **100%** | **2.51 s** |
 
-The test set has 25 questions, so one question is 4 percentage points. On the
-dev set the current code gets exactly the same questions right as before the
-fixes; on the test set it gets one more (#40). No harmless question was
+The test set has 25 questions, so one question is 4 percentage points. Both
+dev (20/25) and test (22/25) get the same scores as before the fixes, now with
+explicit tie-breaking rules in #25, #41 and #49. No harmless question was
 refused.
 
 On the dev set the full system is as accurate as few-shot examples alone
@@ -126,29 +128,27 @@ On the dev set the full system is as accurate as few-shot examples alone
 set was evaluated in several configurations, so it is not fully held out.
 
 Latency is the average time per question, including retries and, for the
-first question, loading the model. Cost is zero: the model runs locally. The
-first seven rows were measured on an Apple M4 Pro. ¹ The last row was
-measured on an Intel Core Ultra 7 155H laptop running on the CPU only, so its latency
-is not comparable with the rows above. Median 7.1 s on dev and 8.3 s on test;
-the dev average is raised by one question with a retry (#43, 121 s).
+first question, loading the model. Cost is zero: the model runs locally. All
+rows were measured on an Apple M4 Pro (Metal GPU). For the current code,
+median latency is 1.66 s on dev and 1.61 s on test (1.68 s mean on test); the
+dev average (2.51 s) is raised by one question with a retry (#43, 25.6 s).
 
-**Errors of the current code.** Of the 7 failed questions, only 4 are wrong
-queries:
+**Errors of the current code.** Of the 8 failed questions, 6 are wrong queries
+and 2 differ only in formatting or duplicates:
 
 | Question | What happened |
 |---|---|
 | #23 books with more than one author | One count per book instead of a single total |
 | #29 books rated most often by the users | `SUM(rating)` instead of `COUNT(*)` |
-| #37 most used tags for The Hobbit | Counted tag rows instead of using `book_tags.count`; also matched *The Hobbit: Graphic Novel* |
-| #50 Harry Potter books with > 100 five-star user ratings | Used Goodreads' `ratings_5` instead of the `ratings` table |
+| #37 most used tags for The Hobbit | Counted tag rows (`COUNT(*)`) instead of using `book_tags.count` |
+| #40 5 highest-rated books with ≥ 50 user ratings | Integer division `SUM(r.rating) / COUNT(r.rating)` instead of `AVG(r.rating)` |
+| #49 most common tag on Agatha Christie's books | Ignored the tie-breaking rule in `ORDER BY` (and also excluded `favorites` and `owned`) |
+| #50 Harry Potter books with > 100 five-star user ratings | Used Goodreads' `ratings_5` and tag `harry-potter` instead of the `ratings` table and title |
 | #43 books per decade | **Right counts**, but decades written as `'1950s'` instead of `1950` |
 | #44 co-authors of Stephen King | **Right names**, but without `DISTINCT` (103 rows instead of 85) |
-| #49 most common tag on Agatha Christie's books | **Ambiguous gold question**: six tags tie at 43 books; the gold query breaks the tie with a rule the question does not state |
 
-Counting #43, #44 and #49 as correct, accuracy would be 88% on dev and 96% on
-test. The table above keeps the strict numbers.
-
-The gold questions are not yet verified by hand.
+Counting #43 and #44 as correct, accuracy would be 84% on dev and 92% on test.
+The table above keeps the strict numbers.
 
 ## Gold questions
 

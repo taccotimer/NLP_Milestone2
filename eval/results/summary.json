@@ -166,7 +166,7 @@
     "refusal_rate": 1.0,
     "blocked_by_database": 0,
     "false_refusals": 0,
-    "avg_seconds": 11.55
+    "avg_seconds": 2.51
   },
   "final-test": {
     "model": "qwen3:8b",
@@ -177,11 +177,11 @@
     "retries": 2,
     "easy": "7/7",
     "medium": "10/10",
-    "hard": "6/8",
-    "accuracy": 0.92,
+    "hard": "5/8",
+    "accuracy": 0.88,
     "refusal_rate": 1.0,
     "blocked_by_database": 0,
     "false_refusals": 0,
-    "avg_seconds": 9.05
+    "avg_seconds": 1.68
   }
 }

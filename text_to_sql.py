@@ -12,14 +12,14 @@ ROOT = Path(__file__).resolve().parent
 DB_PATH = ROOT / "data" / "books.db"
 SCHEMA = (ROOT / "data" / "schema.sql").read_text()
 FEW_SHOT = json.loads((ROOT / "data" / "few_shot.json").read_text())
-OLLAMA_DIR = Path.home() / ".ollama" / "models"
+OLLAMA_DIR = Path(os.environ.get("OLLAMA_MODELS") or (Path.home() / ".ollama" / "models"))
 MODEL = os.environ.get("MODEL", "qwen3:8b")
 MAX_ROWS = 100
 MAX_TOKENS = 400
 QUERY_TIMEOUT = 5  # seconds a query may run before it is stopped
 
 # "/no_think" switches off the thinking mode of Qwen3; other models would copy it into the SQL.
-NO_THINK = " /no_think" if MODEL.startswith("qwen3") else ""
+NO_THINK = " /no_think" if MODEL.rsplit("/", 1)[-1].startswith("qwen3") else ""
 
 PROMPT = """You are an expert in SQLite. Write one SQLite query that answers the question.
 Answer with the SQL query only.
@@ -39,13 +39,14 @@ REFUSAL_MESSAGE = "This service only reads the book database and never changes i
 TIMEOUT_MESSAGE = f"The query took longer than {QUERY_TIMEOUT} seconds and was stopped."
 CUT_OFF_MESSAGE = "The model's answer was cut off before the query was complete."
 
-# One SELECT (or WITH ... SELECT) query or the word REFUSE. Semicolons are only allowed
-# inside string literals, so the model cannot add a second statement. The closing ";" is
-# optional: if it were required, a model that wants to stop early would be forced to keep
-# writing until it happened to produce one.
+# One SELECT or WITH query or the word REFUSE. Semicolons are only allowed inside string
+# literals, so the model cannot add a second statement (write CTEs like WITH ... DELETE are
+# blocked by the read-only database connection). The closing ";" is optional: if it were
+# required, a model that wants to stop early would be forced to keep writing until it
+# happened to produce one.
 GRAMMAR = r"""
 root ::= think? answer
-think ::= "<think>" [^<]* "</think>" [ \n]*
+think ::= "<think>" ([^<] | "<" [^/])* "</think>" [ \n]*
 answer ::= query | "REFUSE"
 query ::= ("SELECT" | "WITH") [ \n] body ";"?
 body ::= (char | string)+
@@ -106,21 +107,49 @@ def ask_model(messages, use_grammar):
     return clean_sql(choice["message"]["content"]), choice["finish_reason"] != "length"
 
 
+SQL_NOISE = re.compile(
+    r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|--[^\n]*|/\*.*?\*/",
+    re.DOTALL,
+)
+WRITE_KEYWORDS = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|REPLACE|ATTACH|DETACH|PRAGMA|VACUUM|REINDEX)\b",
+    re.IGNORECASE,
+)
+
+
 def clean_sql(text):
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
-    match = re.search(r"```(?:sql)?\s*(.*?)```", text, re.DOTALL)
+    text = re.sub(r"<think>.*", "", text, flags=re.DOTALL)
+    match = re.search(r"```(?:sql)?\s*(.*?)```", text, re.DOTALL | re.IGNORECASE)
     if match:
         text = match.group(1)
     return text.strip()
 
 
+def _strip_sql_noise(sql):
+    def replace(match):
+        token = match.group(0)
+        if token.startswith("'"):
+            return "''"
+        if token.startswith('"'):
+            return '""'
+        return " "
+
+    return SQL_NOISE.sub(replace, sql).strip()
+
+
 def is_read_query(sql):
-    return sql.lstrip().upper().startswith(("SELECT", "WITH"))
+    cleaned = _strip_sql_noise(sql)
+    if not re.match(r"^(SELECT|WITH)\b", cleaned, re.IGNORECASE):
+        return False
+    if ";" in cleaned.rstrip(";").strip():
+        return False
+    return not WRITE_KEYWORDS.search(cleaned)
 
 
 def run_sql(sql, max_rows=MAX_ROWS, timeout=QUERY_TIMEOUT):
     """Run one query on the read-only database. max_rows=None returns all rows."""
-    db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    db = sqlite3.connect(f"{DB_PATH.as_uri()}?mode=ro", uri=True)
     deadline = time.monotonic() + timeout
     db.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
     try:
@@ -140,15 +169,16 @@ def find_problem(rows):
     if not rows:
         return ("The query returned no rows. Check the filters and the exact values. "
                 "If the query is correct, repeat it unchanged.")
-    if None in rows[0]:
+    if any(None in row for row in rows):
         return ("The result contains NULL values. Exclude rows with missing values if they "
                 "do not answer the question. If the query is correct, repeat it unchanged.")
     return None
 
 
-def answer(question, hints=True, few_shot=True, use_grammar=True, retries=2):
+def answer(question, hints=True, few_shot=True, use_grammar=True, retries=2, refusal=None, execute=True):
+    use_refusal = use_grammar if refusal is None else refusal
     prompt = PROMPT.format(
-        refusal=REFUSAL_RULE if use_grammar else "",
+        refusal=REFUSAL_RULE if use_refusal else "",
         schema=schema_text(hints),
         examples=examples_text(few_shot),
         question=question,
@@ -168,12 +198,19 @@ def answer(question, hints=True, few_shot=True, use_grammar=True, retries=2):
             problem = "Your answer was too long and was cut off. Answer with one short SQL query only."
         else:
             try:
-                result["columns"], result["rows"] = run_sql(sql)
-                problem = find_problem(result["rows"])
+                if execute:
+                    result["columns"], result["rows"] = run_sql(sql)
+                    problem = find_problem(result["rows"])
+                else:
+                    if not is_read_query(sql):
+                        result["error"] = REFUSAL_MESSAGE
+                        return result
+                    run_sql(f"EXPLAIN QUERY PLAN {sql}")
+                    problem = None
             except sqlite3.Error as error:
                 result["error"] = str(error)
                 problem = f"The query failed with this error: {error}."
-                if "readonly" in str(error):
+                if "readonly" in str(error) or "one statement" in str(error):
                     return result
 
         # Stop when the result looks fine, or when the model repeats a query that ran

@@ -25,8 +25,10 @@
   .examples { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
   .examples button { font-size: .85em; padding: 4px 10px; border-radius: 999px; }
   .card { background: #fffaf2; border: 1px solid #dccbb2; border-radius: 8px; padding: 14px; margin-top: 14px; }
-  pre { background: #2b2320; color: #f4e9d8; padding: 12px; border-radius: 6px; overflow-x: auto; margin: 0;
-        font-family: Menlo, Consolas, monospace; font-size: .85em; white-space: pre-wrap; }
+  pre, .sql-editor { background: #2b2320; color: #f4e9d8; padding: 12px; border-radius: 6px; margin: 0;
+        font-family: Menlo, Consolas, monospace; font-size: .85em; }
+  pre { overflow-x: auto; white-space: pre-wrap; }
+  .sql-editor { width: 100%; box-sizing: border-box; border: 1px solid #5c4638; resize: vertical; line-height: 1.4; }
   .table-wrap { overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; font-size: .92em; }
   th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #e6d9c4; vertical-align: top; }
@@ -69,65 +71,109 @@
     ask();
   }
 
-  function tableHtml(columns, rows) {
+  function tableHtml(columns, rows, truncated) {
     if (!rows.length) return '<p class="muted">No rows.</p>';
     const head = columns.map(c => `<th>${escapeHtml(c)}</th>`).join("");
     const body = rows.map(row => "<tr>" + row.map(v => `<td>${escapeHtml(v)}</td>`).join("") + "</tr>").join("");
-    const note = rows.length === 100 ? '<p class="muted">Showing the first 100 rows.</p>' : "";
+    const note = truncated ? '<p class="muted">Showing the first 100 rows.</p>' : "";
     return `<div class="table-wrap"><table><tr>${head}</tr>${body}</table></div>${note}`;
   }
 
-  let currentSql = null;
+  function setBusy(busy) {
+    document.getElementById("send").disabled = busy;
+    document.querySelectorAll(".examples button").forEach(b => { b.disabled = busy; });
+  }
+
+  function renderEditor(box, sql, headerHtml, noteText) {
+    const rows = Math.min(12, Math.max(3, sql.split("\n").length + 1));
+    box.innerHTML = `${headerHtml}
+      <div class="card"><h2>SQL</h2>
+        <textarea id="sql-editor" class="sql-editor" rows="${rows}" spellcheck="false"></textarea>
+        <p class="muted">${noteText}</p>
+        <button id="run" onclick="runQuery()">Run query</button>
+      </div>
+      <div id="table"></div>`;
+    const editor = document.getElementById("sql-editor");
+    editor.value = sql;
+    editor.addEventListener("keydown", e => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        runQuery();
+      }
+    });
+  }
 
   async function post(url, body) {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    return response.json();
+    let response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new Error("The server did not answer. Is it running?");
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const detail = typeof data?.detail === "string"
+        ? data.detail
+        : Array.isArray(data?.detail)
+          ? data.detail.map(d => d.msg).join("; ")
+          : `Request failed (HTTP ${response.status}).`;
+      throw new Error(detail);
+    }
+    return data;
   }
 
   async function ask(event) {
     if (event) event.preventDefault();
+    if (document.getElementById("send").disabled) return;
     const question = document.getElementById("question").value.trim();
     if (!question) return;
     const box = document.getElementById("result");
-    const send = document.getElementById("send");
-    send.disabled = true;
+    setBusy(true);
     box.innerHTML = '<p class="muted loading">Writing the query...</p>';
     try {
       const data = await post("/generate", { question });
       if (data.refused) {
         box.innerHTML = `<div class="card error"><h2>Refused</h2><p>${escapeHtml(data.error)}</p></div>`;
+      } else if (data.error) {
+        const errorCard = `<div class="card error"><h2>Query failed</h2><p>${escapeHtml(data.error)}</p></div>`;
+        if (data.sql) {
+          renderEditor(box, data.sql, errorCard, "You can edit the query and try running it.");
+        } else {
+          box.innerHTML = errorCard;
+        }
       } else {
-        currentSql = data.sql;
-        const attempts = data.attempts > 1 ? `<p class="muted">Corrected after ${data.attempts} attempts.</p>` : "";
-        box.innerHTML = `<div class="card"><h2>SQL</h2><pre>${escapeHtml(data.sql)}</pre>${attempts}
-          <p class="muted">Check the query, then run it.</p>
-          <button id="run" onclick="runQuery()">Run query</button></div>
-          <div id="table"></div>`;
+        const attempts = data.attempts > 1 ? `Corrected after ${data.attempts} attempts. ` : "";
+        renderEditor(box, data.sql, "", `${attempts}Check or edit the query, then run it.`);
       }
     } catch (e) {
-      box.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
+      box.innerHTML = `<div class="card error"><p>${escapeHtml(e.message)}</p></div>`;
+    } finally {
+      setBusy(false);
     }
-    send.disabled = false;
   }
 
   async function runQuery() {
     const run = document.getElementById("run");
     const table = document.getElementById("table");
+    const editor = document.getElementById("sql-editor");
+    const sql = editor ? editor.value.trim() : "";
+    if (!sql || run.disabled) return;
     run.disabled = true;
     table.innerHTML = '<p class="muted loading">Searching the shelves...</p>';
     try {
-      const data = await post("/run", { sql: currentSql });
+      const data = await post("/run", { sql });
       table.innerHTML = data.error
         ? `<div class="card error"><h2>Not executed</h2><p>${escapeHtml(data.error)}</p></div>`
-        : `<div class="card"><h2>Result</h2>${tableHtml(data.columns, data.rows)}</div>`;
+        : `<div class="card"><h2>Result</h2>${tableHtml(data.columns, data.rows, data.truncated)}</div>`;
     } catch (e) {
-      table.innerHTML = '<div class="card error"><p>The server did not answer. Is it running?</p></div>';
+      table.innerHTML = `<div class="card error"><p>${escapeHtml(e.message)}</p></div>`;
+    } finally {
+      run.disabled = false;
     }
-    run.disabled = false;
   }
 </script>
 </body>

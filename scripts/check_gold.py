@@ -16,7 +16,7 @@ def main():
     problems = []
 
     for q in questions:
-        if only_id and q["id"] != only_id:
+        if only_id is not None and q["id"] != only_id:
             continue
         status = "verified" if q["verified"] else "NOT verified"
         print(f"\n#{q['id']} [{q['difficulty']}, {status}] {q['question']}")
